@@ -1,0 +1,17 @@
+name: laguna-m1_sglang_8xh100_bf16
+hardware: 8x H100 SXM 80GB
+server:
+  backend: sglang
+  model: poolside/Laguna-M.1
+  tp: 8
+  dtype: bfloat16
+  kv_cache_dtype: fp8
+  max_model_len: 32768
+  trust_remote_code: true
+workload:
+  dataset: random
+  input_len: 4096
+  output_len: 1024
+  num_prompts: 512
+  concurrency: [1, 8, 32, 64, 128, 256]
+  slo: {ttft_ms: 2000, tpot_ms: 40}

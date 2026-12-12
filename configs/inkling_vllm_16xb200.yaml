@@ -1,0 +1,21 @@
+# Two 8-GPU nodes (TP=8 within a node, PP=2 across nodes). Start a Ray
+# cluster spanning both nodes before running; see the vLLM multi-node docs.
+name: inkling_vllm_16xb200_bf16
+hardware: 2 nodes x 8x B200 180GB
+server:
+  backend: vllm
+  model: thinkingmachines/inkling
+  tp: 8
+  pp: 2
+  expert_parallel: true
+  dtype: bfloat16
+  max_model_len: 65536
+  trust_remote_code: true
+  startup_timeout_s: 7200
+workload:
+  dataset: random
+  input_len: 8192
+  output_len: 1024
+  num_prompts: 512
+  concurrency: [1, 16, 64, 128, 256]
+  slo: {ttft_ms: 4000, tpot_ms: 60}

@@ -1,30 +1,11 @@
-.venv/
 __pycache__/
-*.pyc
-*.pyo
-*.pyd
-.pytest_cache/
+*.py[cod]
+.venv/
+*.egg-info/
+dist/
 .mypy_cache/
 .ruff_cache/
-dist/
-build/
-*.egg-info/
-
-# Benchmark outputs (keep baseline; ignore transient results)
-results/*.json
-results/*.md
-!results/baseline.json
+.pytest_cache/
+results/*
 !results/.gitkeep
-
-# Model cache
-*.safetensors
-*.bin
-/model_cache/
-
-# TRT engine dirs
-engines/
-
-# Editor
-.DS_Store
-.idea/
-.vscode/
+!results/baselines/

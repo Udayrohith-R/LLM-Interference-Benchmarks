@@ -1,0 +1,18 @@
+# FP8 checkpoint (~970 GiB of weights) needs 8x B200, 16x H100 or 16x H200 nodes.
+name: kimi-k2_vllm_8xb200_fp8
+hardware: 8x B200 180GB
+server:
+  backend: vllm
+  model: moonshotai/Kimi-K2-Instruct
+  tp: 8
+  expert_parallel: true
+  kv_cache_dtype: auto
+  max_model_len: 32768
+  trust_remote_code: true
+workload:
+  dataset: random
+  input_len: 8192
+  output_len: 1024
+  num_prompts: 512
+  concurrency: [1, 16, 64, 128, 256]
+  slo: {ttft_ms: 3000, tpot_ms: 50}
