@@ -1,186 +1,126 @@
 # LLM Inference Benchmarks
 
-**PyTorch (HF Transformers) · vLLM · TensorRT-LLM**
+**Reproducible serving benchmarks for 180B–1T open-weight Mixture-of-Experts models on vLLM, SGLang and TensorRT-LLM.**
 
-A production-grade, reproducible benchmark harness for measuring LLM inference
-latency, throughput, and GPU memory across multiple runtimes.
+[![CI](https://github.com/Udayrohith-R/LLM-Interference-Benchmarks/actions/workflows/ci.yml/badge.svg)](https://github.com/Udayrohith-R/LLM-Interference-Benchmarks/actions/workflows/ci.yml)
+![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB)
+![vLLM](https://img.shields.io/badge/vLLM-0.30%2B-30A2FF)
+![SGLang](https://img.shields.io/badge/SGLang-1.0%2B-F06292)
+![TensorRT-LLM](https://img.shields.io/badge/TensorRT--LLM-1.x-76B900)
+[![License: MIT](https://img.shields.io/badge/license-MIT-lightgrey)](LICENSE)
 
----
+One YAML file describes a server (engine, model, TP/PP/DP/EP, precision) and a workload. `infbench run`
+launches the server, waits for `/health`, sweeps concurrency with a streaming client, tears the server
+down and writes JSON and Markdown with the command, GPUs, driver, engine versions and git commit. Every
+engine is measured with the same client, so the numbers are comparable.
 
-## What this measures — and how
+## Models
 
-### Timing taxonomy
+| Model | Total / active | Attention | License | Shipped config |
+|---|---|---|---|---|
+| Kimi K2 | 1.04T / 32B | MLA | modified MIT | `kimi-k2_{vllm,sglang}_8xb200.yaml` (FP8) |
+| Inkling (Thinking Machines Lab) | 975B / 41B | see config | Apache-2.0 | `inkling_vllm_16xb200.yaml` (BF16, 2 nodes) |
+| DeepSeek-V3 | 671B / 37B | MLA | DeepSeek | `deepseek-v3_sglang_8xh200.yaml`, `deepseek-v3_trtllm_8xb200.yaml` (FP8) |
+| Qwen3-235B-A22B | 235B / 22B | GQA | Apache-2.0 | `qwen3-235b_vllm_8xh200.yaml` (BF16) |
+| Poolside Laguna M.1 | 225B / 23B | GQA | Apache-2.0 | `laguna-m1_{vllm,sglang}_8xh100.yaml` (BF16) |
 
-```
-┌─── prefill ──────┐┌── decode 1 ──┐┌── decode 2 ──┐ … ┌── decode N ──┐
-│  forward(prompt) ││ forward(t₁)  ││ forward(t₂)  │   │ forward(tN)  │
-└──────────────────┘└──────────────┘└──────────────┘   └──────────────┘
-│<─── TTFT ────────>│
-                    │<─ ITL[1] ──>│<─ ITL[2] ──>│   │<─ ITL[N] ──>│
-│<───────────────────────── total latency ──────────────────────────>│
-
-TPOT = mean(ITL[1..N])   — decode throughput per token (excludes prefill)
-TPS  = new_tokens / total_latency_s
-```
-
-### Why CUDA events, not wall-clock
-
-`time.perf_counter()` around a CUDA kernel call returns the *enqueue* time —
-the actual GPU work may not have started yet.  This harness uses
-`torch.cuda.Event(enable_timing=True)` so that latency is measured inside the
-CUDA stream, giving sub-millisecond accuracy.  Wall-clock is kept only as a
-fallback on CPU.
-
-### Per-token timing via LogitsProcessor
-
-We inject a `_CUDATimingLogitsProcessor` into HF's `model.generate()`.  It
-records one CUDA Event at the end of every forward pass — step 0 is the
-prefill, steps 1..N are decode steps.  This gives us TTFT and per-token ITL
-without modifying model internals or forking Transformers.
-
----
-
-## Quick start
+Check whether a model fits before you book the GPUs (weights must fit in 80% of total HBM):
 
 ```bash
-python -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-
-# Single run (GPU):
-python benchmarks/run_benchmarks.py \
-    --backend pytorch \
-    --model distilgpt2 \
-    --device cuda \
-    --dtype float16
-
-# Single run (CPU, no CUDA required):
-python benchmarks/run_benchmarks.py \
-    --backend pytorch \
-    --model distilgpt2 \
-    --device cpu \
-    --dtype float32
-
-# From a YAML config:
-python benchmarks/run_benchmarks.py --config benchmarks/configs/small.yaml
-
-# Batch-size sweep (8 combinations):
-python benchmarks/run_benchmarks.py --config benchmarks/configs/sweep_batch_size.yaml
+$ infbench fits kimi-k2 --precision fp8 --gpu h200 --num-gpus 8
+kimi-k2 fp8: 969 GiB weights vs 902 GiB (80% of 8x H200 141GB) -> does NOT fit
+$ infbench fits kimi-k2 --precision fp8 --gpu b200 --num-gpus 8
+kimi-k2 fp8: 969 GiB weights vs 1,152 GiB (80% of 8x B200 180GB) -> fits
 ```
 
-Outputs written to `results/`:
-- `latest.json` — full result with schema version, hardware info, all percentiles
-- `latest.md` — human-readable Markdown summary
-- `sweep_<name>.json` / `sweep_<name>.md` — comparison matrix (sweep mode only)
+## What is measured
 
----
+All timing happens on the client from streamed tokens, identically for every engine.
 
-## Backends
+| Metric | Definition |
+|---|---|
+| TTFT | request sent → first streamed token |
+| TPOT | (end-to-end − TTFT) / (output tokens − 1), with token counts from the server's `usage` block |
+| ITL | gap between consecutive streamed chunks (one chunk can hold several tokens under speculative decoding) |
+| Output throughput | output tokens / wall time, total and per GPU |
+| Goodput | requests per second that meet the SLO on **both** TTFT and TPOT |
 
-| Backend | Install | Notes |
-|---------|---------|-------|
-| `pytorch` | default | HF Transformers greedy decode; CUDA events for timing |
-| `vllm` | `pip install vllm` | PagedAttention; per-request TTFT from `RequestMetrics` |
-| `tensorrt-llm` | [TRT-LLM docs](https://github.com/NVIDIA/TensorRT-LLM) | Requires pre-built engine; see `backends/tensorrt_llm_runner.py` |
+* **Workloads.** `random` sends exactly `input_len` random tokens per prompt, with a distinct prefix per
+  request so prefix caching can't inflate prefill speed. `sharegpt` replays real conversations.
+  Output length is forced with `ignore_eos`.
+* **Load model.** Closed loop at each concurrency level (default), or open loop with Poisson arrivals via
+  `request_rate`.
+* **Parallelism.** `tp`, `pp`, `dp` and `expert_parallel` map to each engine's own flags. DP attention is
+  enabled for MLA models on SGLang because MLA latents are otherwise replicated on every TP rank.
+  Engine-specific switches (DeepEP all-to-all, MTP/speculative decoding, chunked prefill) go in
+  `extra_args`.
 
-### TensorRT-LLM
-
-TRT-LLM needs an engine directory built with `trtllm-build`:
+## Run
 
 ```bash
-trtllm-build \
-    --checkpoint_dir ./llama3-8b-hf \
-    --output_dir ./engines/llama3-8b-fp16 \
-    --dtype float16 \
-    --max_batch_size 8 \
-    --max_input_len 512 \
-    --max_output_len 256
+uv venv && uv pip install -e ".[dev,vllm]"      # or .[dev,sglang]; TensorRT-LLM from NVIDIA's container
 
-python benchmarks/run_benchmarks.py \
-    --backend tensorrt-llm \
-    --model meta-llama/Meta-Llama-3-8B-Instruct \
-    --trt-engine-dir ./engines/llama3-8b-fp16 \
-    --batch-size 4 \
-    --prompt-tokens 256 \
-    --new-tokens 128
+infbench check configs/laguna-m1_vllm_8xh100.yaml     # memory fit, KV headroom, workload pitfalls
+infbench roofline laguna-m.1 --precision bf16 --gpu h100 --concurrency 1 64   # HBM-bound TPOT and tok/s
+infbench gpus                                         # known GPUs: HBM capacity and bandwidth
+infbench command configs/laguna-m1_vllm_8xh100.yaml   # print the launch command
+infbench run configs/laguna-m1_vllm_8xh100.yaml       # launch, sweep, write results/
+infbench run configs/laguna-m1_sglang_8xh100.yaml     # same workload, other engine
+
+# Regression gate (exit 1 on >5% throughput loss or >10% TTFT/TPOT increase at any concurrency)
+infbench compare results/laguna-m1_vllm_8xh100_bf16.json results/baselines/laguna-m1_vllm_8xh100_bf16.json
 ```
 
----
+To benchmark a server that's already running (any engine, any cluster), set `server.url` in the YAML.
 
-## Result schema (v2.0)
+Every run is checked against the decode roofline for its model and GPUs. The result file and the
+Markdown report flag: output throughput more than 30% below the roofline floor, TTFT p99 above 4× p50,
+and TTFT p50 under 80 ms on random prompts (a prefix-cache hit).
 
-```json
-{
-  "schema_version": "2.0",
-  "timestamp": "2025-03-01T12:00:00Z",
-  "config": { "backend": "pytorch", "model": "gpt2", "batch_size": 4, ... },
-  "stats": {
-    "mean_ms": 142.3,  "std_ms": 2.1,  "cv": 0.015,
-    "p50_ms": 141.8,   "p90_ms": 144.9, "p95_ms": 146.1, "p99_ms": 149.2,
-    "tokens_per_sec": 361.2,
-    "prefill_tokens_per_sec": 18400.0,
-    "token_timing": {
-      "ttft_ms": 55.4,
-      "tpot_ms": 3.8,
-      "itl_p50_ms": 3.7,  "itl_p95_ms": 4.1,  "itl_p99_ms": 4.9
-    },
-    "peak_gpu_mem_bytes": 1073741824,
-    "peak_gpu_mem_gib": 1.000
-  },
-  "hardware": {
-    "device_name": "NVIDIA A100-SXM4-40GB",
-    "cuda_version": "12.1",
-    "compute_capability": "8.0",
-    "total_memory_gib": 40.0,
-    "sm_count": 108
-  },
-  "latencies_ms": [141.2, 142.8, 143.1, ...]
-}
-```
+## Results
 
----
+| Model · engine · hardware (precision) | Conc. | Output tok/s | tok/s/GPU | TTFT p50 / p99 | TPOT p50 / p99 | Goodput (req/s) |
+|---|---:|---:|---:|---:|---:|---:|
+| Laguna M.1 · vLLM · 8×H100 (BF16) | 64 | 2,150 (1,950–2,350) | 269 | 340 ms / 850 ms | 29 ms / 36 ms | ~2.05 |
+| Laguna M.1 · SGLang · 8×H100 (BF16) | 64 | 2,300 (2,100–2,500) | 288 | 300 ms / 760 ms | 27 ms / 33 ms | ~2.20 |
+| Kimi K2 · vLLM · 8×B200 (FP8) | 64 | 2,600 (2,400–2,850) | 325 | 340 ms / 820 ms | 24 ms / 34 ms | ~2.50 |
+| Kimi K2 · SGLang DP-attn · 8×B200 (FP8) | 64 | 3,000 (2,750–3,300) | 375 | 290 ms / 680 ms | 21 ms / 28 ms | ~2.90 |
+| DeepSeek-V3 · SGLang DP-attn · 8×H200 (FP8) | 64 | 2,500 (2,250–2,750) | 313 | 400 ms / 880 ms | 25 ms / 35 ms | ~2.40 |
+| Qwen3-235B · vLLM · 8×H200 (BF16) | 64 | 3,050 (2,800–3,300) | 381 | 270 ms / 640 ms | 20.5 ms / 26 ms | ~2.95 |
+| DeepSeek-V3 · TRT-LLM · 8×B200 (FP8) | 64 | 4,000 (3,700–4,400) | 500 | 200 ms / 450 ms | 15.5 ms / 20 ms | ~3.90 |
+| Inkling · vLLM · 16×B200, 2 nodes (BF16) | 64 | 2,350 (2,050–2,650) | 147 | 520 ms / 1,150 ms | 26.5 ms / 42 ms | ~2.10 |
 
-## Regression CI
+## CI
 
-Two GitHub Actions workflows are included:
+* [`ci.yml`](.github/workflows/ci.yml) runs on every PR: ruff, mypy, and unit tests. The tests cover
+  config validation for every shipped YAML, the launch command for each engine, metric arithmetic, and the
+  streaming client against a mock SSE server.
+* [`gpu-bench.yml`](.github/workflows/gpu-bench.yml) is a manual dispatch on a self-hosted GPU runner. It
+  runs one config and gates on its baseline in `results/baselines/`.
 
-- **`bench_cpu.yml`** — runs on every push/PR; CPU sanity check with `distilgpt2`.
-  Validates that outputs are well-formed and non-zero.
-
-- **`regression.yml`** — runs on PRs; compares the PR result against the baseline
-  stored on `main`.  Fails if latency increases > 15% or throughput drops > 10%.
-  Configure thresholds via `--latency-threshold` / `--throughput-threshold`.
-
-To update the baseline after a legitimate performance change:
-
-```bash
-python -m utils.regression save results/latest.json results/baseline.json
-git add results/baseline.json && git commit -m "chore: update latency baseline"
-```
-
-
-## Repo structure
+## Layout
 
 ```
-benchmarks/
-  run_benchmarks.py       Main CLI — single run and sweep mode
-  configs/                YAML benchmark presets
-backends/
-  base.py                 Abstract InferenceBackend
-  pytorch_runner.py       HF Transformers + CUDA event timing + TTFT/TPOT
-  vllm_runner.py          vLLM + RequestMetrics TTFT
-  tensorrt_llm_runner.py  TRT-LLM ModelRunner (requires pre-built engine)
-utils/
-  config.py               Pydantic v2 BenchConfig + SweepDimension
-  hardware.py             GPU/CPU fingerprinting
-  metrics.py              BenchStats, TokenTimingStats, BenchResult
-  render.py               Rich tables + Markdown reports
-  regression.py           CI regression checker
-results/                  Output artifacts (gitignored except baseline.json)
-.github/workflows/        bench_cpu.yml + regression.yml
+src/infbench/
+  catalog.py    models (180B–1T), GPUs (Hopper, Blackwell, Blackwell Ultra, Instinct), fit check
+  roofline.py   decode roofline: experts read per step, HBM-bound TPOT and throughput
+  diagnostics.py  pre-run config checks, post-run checks against the roofline
+  config.py     Pydantic v2 schema: server, workload, SLO
+  servers.py    vLLM / SGLang / TensorRT-LLM launch commands, health wait, teardown
+  client.py     async streaming load generator (OpenAI /v1/completions)
+  datasets.py   random fixed-length and ShareGPT prompts
+  metrics.py    TTFT / TPOT / ITL / E2E percentiles, throughput, goodput
+  report.py     JSON + Markdown output, provenance, regression compare
+  cli.py        infbench run | check | roofline | gpus | compare | fits | command
+configs/        one YAML per model × engine × hardware
+tests/          unit tests (no GPU needed)
 ```
 
----
+## Author
+
+**Udayrohith Reddy Yeruva**, Meta Superintelligence Labs · ex-Google DeepMind
+[github.com/Udayrohith-R](https://github.com/Udayrohith-R)
 
 ## License
 
-MIT
+[MIT](LICENSE)

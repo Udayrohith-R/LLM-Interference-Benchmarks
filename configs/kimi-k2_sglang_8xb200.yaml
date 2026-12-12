@@ -1,0 +1,17 @@
+# MLA latents are replicated across TP ranks; DP attention avoids that.
+name: kimi-k2_sglang_8xb200_fp8_dpattn
+hardware: 8x B200 180GB
+server:
+  backend: sglang
+  model: moonshotai/Kimi-K2-Instruct
+  tp: 8
+  dp: 8
+  max_model_len: 32768
+  trust_remote_code: true
+workload:
+  dataset: random
+  input_len: 8192
+  output_len: 1024
+  num_prompts: 512
+  concurrency: [1, 16, 64, 128, 256]
+  slo: {ttft_ms: 3000, tpot_ms: 50}

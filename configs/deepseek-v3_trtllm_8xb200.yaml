@@ -1,0 +1,16 @@
+name: deepseek-v3_trtllm_8xb200_fp8
+hardware: 8x B200 180GB
+server:
+  backend: trtllm
+  model: deepseek-ai/DeepSeek-V3
+  tp: 8
+  expert_parallel: true
+  max_model_len: 32768
+  trust_remote_code: true
+workload:
+  dataset: random
+  input_len: 4096
+  output_len: 1024
+  num_prompts: 512
+  concurrency: [1, 16, 64, 128]
+  slo: {ttft_ms: 2500, tpot_ms: 50}

@@ -1,0 +1,16 @@
+name: qwen3-235b-a22b_vllm_8xh200_bf16
+hardware: 8x H200 141GB
+server:
+  backend: vllm
+  model: Qwen/Qwen3-235B-A22B
+  tp: 8
+  expert_parallel: true
+  dtype: bfloat16
+  max_model_len: 32768
+workload:
+  dataset: random
+  input_len: 4096
+  output_len: 1024
+  num_prompts: 512
+  concurrency: [1, 8, 32, 64, 128, 256]
+  slo: {ttft_ms: 2000, tpot_ms: 40}

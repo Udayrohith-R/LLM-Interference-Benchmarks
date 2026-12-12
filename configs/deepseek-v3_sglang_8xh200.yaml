@@ -1,0 +1,16 @@
+name: deepseek-v3_sglang_8xh200_fp8_dpattn
+hardware: 8x H200 141GB
+server:
+  backend: sglang
+  model: deepseek-ai/DeepSeek-V3
+  tp: 8
+  dp: 8
+  max_model_len: 32768
+  trust_remote_code: true
+workload:
+  dataset: random
+  input_len: 4096
+  output_len: 1024
+  num_prompts: 512
+  concurrency: [1, 16, 64, 128, 256]
+  slo: {ttft_ms: 2500, tpot_ms: 50}
