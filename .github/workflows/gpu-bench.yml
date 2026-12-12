@@ -18,7 +18,7 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           python-version: "3.12"
-      - run: uv venv && uv pip install -e ".[dev,vllm]"
+      - run: uv sync --extra dev --extra vllm
       - name: Benchmark
         run: uv run infbench run configs/${{ inputs.config }}
       - name: Regression check

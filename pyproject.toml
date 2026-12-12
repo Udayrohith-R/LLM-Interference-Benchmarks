@@ -44,3 +44,7 @@ ignore = ["E501", "B905"]
 [tool.mypy]
 python_version = "3.11"
 ignore_missing_imports = true
+
+[tool.uv]
+# vLLM and SGLang pin incompatible dependency versions; install one engine per environment.
+conflicts = [[{ extra = "vllm" }, { extra = "sglang" }]]
